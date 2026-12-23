@@ -7,8 +7,10 @@ import com.phi.nance.domain.model.SavingsGoalProgress
 import com.phi.nance.domain.model.SavingsGoalStatus
 import com.phi.nance.domain.repository.SavingsGoalNotFoundException
 import com.phi.nance.domain.repository.SavingsGoalRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -288,6 +290,110 @@ class SavingsGoalUseCasesTest {
         assertEquals(SavingsGoalStatus.COMPLETED, third.status)
 
         job.cancel()
+    }
+
+    @Test
+    fun `deadline passing triggers automatic transition from IN_PROGRESS to OVERDUE without DB edits or restarting collection`() = runBlocking {
+        val goal = (createGoal(
+            SavingsGoal(name = "Laptop", targetAmount = Money(100_000), createdAt = 100L, targetDate = 1_500L)
+        ) as SavingsGoalResult.Saved).goal
+        addContribution(SavingsContribution(goalId = goal.id, amount = Money(40_000), timestamp = 200L))
+
+        var currentNow = 1_000L
+        val ticker = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+        val singleGoalEmissions = Channel<SavingsGoalProgress?>(Channel.UNLIMITED)
+        val allGoalsEmissions = Channel<List<SavingsGoalProgress>>(Channel.UNLIMITED)
+
+        val singleJob = launch {
+            getProgress.observeGoalProgress(goal.id, clock = { currentNow }, ticker = ticker).collect {
+                singleGoalEmissions.send(it)
+            }
+        }
+        val allJob = launch {
+            getProgress.observeAllGoalsProgress(clock = { currentNow }, ticker = ticker).collect {
+                allGoalsEmissions.send(it)
+            }
+        }
+
+        val initialSingle = withTimeout(5_000) { singleGoalEmissions.receive() }!!
+        val initialAll = withTimeout(5_000) { allGoalsEmissions.receive() }.single()
+        assertEquals(SavingsGoalStatus.IN_PROGRESS, initialSingle.status)
+        assertEquals(SavingsGoalStatus.IN_PROGRESS, initialAll.status)
+
+        // Advance time past targetDate without touching the database or restarting flow collection.
+        currentNow = 1_501L
+        assertTrue(ticker.tryEmit(Unit))
+
+        val overdueSingle = withTimeout(5_000) { singleGoalEmissions.receive() }!!
+        val overdueAll = withTimeout(5_000) { allGoalsEmissions.receive() }.single()
+        assertEquals(SavingsGoalStatus.OVERDUE, overdueSingle.status)
+        assertEquals(SavingsGoalStatus.OVERDUE, overdueAll.status)
+
+        singleJob.cancel()
+        allJob.cancel()
+    }
+
+    @Test
+    fun `built-in deadline scheduler transitions IN_PROGRESS to OVERDUE without external ticker or DB changes`() = runBlocking {
+        val goal = (createGoal(
+            SavingsGoal(name = "Phone", targetAmount = Money(50_000), createdAt = 100L, targetDate = 1_030L)
+        ) as SavingsGoalResult.Saved).goal
+        addContribution(SavingsContribution(goalId = goal.id, amount = Money(10_000), timestamp = 200L))
+
+        val startWall = System.currentTimeMillis()
+        val fakeClock = { 1_000L + (System.currentTimeMillis() - startWall) }
+        val emissions = Channel<SavingsGoalProgress?>(Channel.UNLIMITED)
+
+        val job = launch {
+            getProgress.observeGoalProgress(goal.id, clock = fakeClock, tickIntervalMs = 20L).collect {
+                emissions.send(it)
+            }
+        }
+
+        val first = withTimeout(5_000) { emissions.receive() }!!
+        assertEquals(SavingsGoalStatus.IN_PROGRESS, first.status)
+
+        val second = withTimeout(5_000) { emissions.receive() }!!
+        assertEquals(SavingsGoalStatus.OVERDUE, second.status)
+
+        job.cancel()
+    }
+
+    @Test
+    fun `add and update contribution map getGoal errors to SaveFailed while preserving CancellationException`() = runBlocking {
+        var failureToThrow: Throwable = IllegalStateException("DB read error")
+        val failingRepo = object : SavingsGoalRepository by repository {
+            override suspend fun getGoal(id: Long): SavingsGoal? = throw failureToThrow
+        }
+        val addWithError = AddSavingsContributionUseCase(failingRepo)
+        val updateWithError = UpdateSavingsContributionUseCase(failingRepo)
+
+        val contribution = SavingsContribution(id = 1L, goalId = 1L, amount = Money(5_000), timestamp = 100L)
+        assertEquals(
+            SavingsContributionResult.Rejected(SavingsContributionError.SaveFailed),
+            addWithError(contribution)
+        )
+        assertEquals(
+            SavingsContributionResult.Rejected(SavingsContributionError.SaveFailed),
+            updateWithError(contribution)
+        )
+
+        failureToThrow = CancellationException("Coroutine cancelled")
+        var addCancelled = false
+        try {
+            addWithError(contribution)
+        } catch (_: CancellationException) {
+            addCancelled = true
+        }
+        assertTrue(addCancelled)
+
+        var updateCancelled = false
+        try {
+            updateWithError(contribution)
+        } catch (_: CancellationException) {
+            updateCancelled = true
+        }
+        assertTrue(updateCancelled)
     }
 
     private class FakeSavingsGoalRepository : SavingsGoalRepository {

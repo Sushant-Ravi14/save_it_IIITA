@@ -17,11 +17,14 @@ class UpdateSavingsContributionUseCase(private val repository: SavingsGoalReposi
         if (normalized.id <= 0L) {
             return SavingsContributionResult.Rejected(SavingsContributionError.NotFound)
         }
-        if (normalized.goalId <= 0L || repository.getGoal(normalized.goalId) == null) {
+        if (normalized.goalId <= 0L) {
             return SavingsContributionResult.Rejected(SavingsContributionError.GoalNotFound)
         }
 
         return try {
+            if (repository.getGoal(normalized.goalId) == null) {
+                return SavingsContributionResult.Rejected(SavingsContributionError.GoalNotFound)
+            }
             if (repository.updateContribution(normalized)) {
                 SavingsContributionResult.Saved(normalized)
             } else {

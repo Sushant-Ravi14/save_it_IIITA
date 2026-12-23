@@ -15,11 +15,14 @@ class AddSavingsContributionUseCase(private val repository: SavingsGoalRepositor
         SavingsRules.checkContribution(normalized)?.let {
             return SavingsContributionResult.Rejected(it)
         }
-        if (normalized.goalId <= 0L || repository.getGoal(normalized.goalId) == null) {
+        if (normalized.goalId <= 0L) {
             return SavingsContributionResult.Rejected(SavingsContributionError.GoalNotFound)
         }
 
         return try {
+            if (repository.getGoal(normalized.goalId) == null) {
+                return SavingsContributionResult.Rejected(SavingsContributionError.GoalNotFound)
+            }
             val id = repository.addContribution(normalized)
             SavingsContributionResult.Saved(normalized.copy(id = id))
         } catch (e: CancellationException) {

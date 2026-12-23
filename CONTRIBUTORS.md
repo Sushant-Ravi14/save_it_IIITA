@@ -66,3 +66,4 @@ Add your entry at the bottom of the table using the format below. Do not modify 
 | Anugrah Sharma | [@Anugrahsharma72](https://github.com/Anugrahsharma72) | One-tap quick-entry shortcuts for frequently repeated daily expenses. |
 | SriRam Kunamsetty | [@SriRamKunamsetty](https://github.com/SriRamKunamsetty) | Monthly budget progress UI with category-wise spending alerts. |
 | Nitish Gautam | [@nitishgautam48](https://github.com/nitishgautam48) | Reminder for pending splits so I don't forget who still owes me money after a group expense. |
+| Krishan Chandra Bishnoi | [@krishann-bishnoi](https://github.com/krishann-bishnoi) | Makes a wallet from which under 500 rupees payment can be done without any pin, or just by biometrics |

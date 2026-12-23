@@ -8,6 +8,7 @@ import com.phi.nance.domain.model.SavingsGoalStatus
 import com.phi.nance.domain.repository.SavingsGoalNotFoundException
 import com.phi.nance.domain.repository.SavingsGoalRepository
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -16,6 +17,9 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -333,28 +337,38 @@ class SavingsGoalUseCasesTest {
         allJob.cancel()
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     @Test
-    fun `built-in deadline scheduler transitions IN_PROGRESS to OVERDUE without external ticker or DB changes`() = runBlocking {
+    fun `built-in deadline scheduler transitions IN_PROGRESS to OVERDUE using virtual time without DB changes`() = runTest {
         val goal = (createGoal(
-            SavingsGoal(name = "Phone", targetAmount = Money(50_000), createdAt = 100L, targetDate = 1_030L)
+            SavingsGoal(name = "Phone", targetAmount = Money(50_000), createdAt = 100L, targetDate = 1_000L)
         ) as SavingsGoalResult.Saved).goal
         addContribution(SavingsContribution(goalId = goal.id, amount = Money(10_000), timestamp = 200L))
 
-        val startWall = System.currentTimeMillis()
-        val fakeClock = { 1_000L + (System.currentTimeMillis() - startWall) }
-        val emissions = Channel<SavingsGoalProgress?>(Channel.UNLIMITED)
-
+        val emissions = mutableListOf<SavingsGoalProgress?>()
         val job = launch {
-            getProgress.observeGoalProgress(goal.id, clock = fakeClock, tickIntervalMs = 20L).collect {
-                emissions.send(it)
+            getProgress.observeGoalProgress(
+                goal.id,
+                clock = { testScheduler.currentTime }
+            ).collect {
+                emissions.add(it)
             }
         }
 
-        val first = withTimeout(5_000) { emissions.receive() }!!
-        assertEquals(SavingsGoalStatus.IN_PROGRESS, first.status)
+        runCurrent()
+        assertEquals(1, emissions.size)
+        assertEquals(SavingsGoalStatus.IN_PROGRESS, emissions[0]!!.status)
 
-        val second = withTimeout(5_000) { emissions.receive() }!!
-        assertEquals(SavingsGoalStatus.OVERDUE, second.status)
+        // Advance up to the deadline boundary: still IN_PROGRESS.
+        advanceTimeBy(1_000L)
+        runCurrent()
+        assertEquals(1, emissions.size)
+
+        // Advance 1 ms past targetDate: scheduler wakes up and emits OVERDUE.
+        advanceTimeBy(1L)
+        runCurrent()
+        assertEquals(2, emissions.size)
+        assertEquals(SavingsGoalStatus.OVERDUE, emissions[1]!!.status)
 
         job.cancel()
     }

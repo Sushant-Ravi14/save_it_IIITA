@@ -22,4 +22,5 @@ val databaseModule = module {
     single { get<AppDatabase>().friendDao() }
     single { get<AppDatabase>().accountDao() }
     single { get<AppDatabase>().budgetDao() }
+    single { get<AppDatabase>().savingsGoalDao() }
 }
